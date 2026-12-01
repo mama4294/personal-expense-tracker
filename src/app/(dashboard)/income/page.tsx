@@ -1,8 +1,9 @@
 "use client";
 
 import { AccountName } from "@/components/net-worth/account-logo";
-import { useCallback, useEffect, useState } from "react";
-import { Copy, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { ChevronRight, Copy, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { PersonToggle } from "@/components/filters/person-toggle";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -14,6 +15,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  GroupedBarChart,
   SERIES_COLORS,
   SimpleBarChart,
   SimpleLineChart,
@@ -34,6 +36,7 @@ import { personColor } from "@/lib/colors";
 import { PersonBadge } from "@/components/people/person-badge";
 import { PaycheckImportDialog } from "@/components/import/financial-import-dialogs";
 import {
+  cn,
   formatCurrency,
   formatDayMonthYear,
   formatMonthLabel,
@@ -77,6 +80,8 @@ type Paycheck = {
 type IncomeData = {
   totalIncome: number;
   monthlyIncome: { month: string; total: number }[];
+  /** One row per month, with a numeric column per person id. */
+  monthlyIncomeByPerson: Record<string, string | number>[];
   annualIncome: { year: string; total: number }[];
   incomeByPerson: { name: string; total: number }[];
   incomeVsExpenses: { month: string; income: number; expenses: number }[];
@@ -88,6 +93,9 @@ export default function IncomePage() {
   const [people, setPeople] = useState<Person[]>([]);
   const [paychecks, setPaychecks] = useState<Paycheck[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
+  const [person, setPerson] = useState("COMBINED");
+  /** Paycheck months opened to show their individual paychecks. */
+  const [expandedMonths, setExpandedMonths] = useState<Set<string>>(new Set());
   const [dialogOpen, setDialogOpen] = useState(false);
   const [draft, setDraft] = useState<IncomeDraft>(blankIncome);
   const [paycheckOpen, setPaycheckOpen] = useState(false);
@@ -113,7 +121,7 @@ export default function IncomePage() {
       paycheckResponse,
       companyResponse,
     ] = await Promise.all([
-        fetch("/api/dashboard/income"),
+        fetch(`/api/dashboard/income?person=${person}`),
         fetch("/api/income"),
         fetch("/api/people"),
         fetch("/api/monthly-income"),
@@ -136,7 +144,7 @@ export default function IncomePage() {
     setPeople(await peopleResponse.json());
     setPaychecks(await paycheckResponse.json());
     setCompanies(await companyResponse.json());
-  }, []);
+  }, [person]);
 
   useEffect(() => {
     async function run() {
@@ -261,6 +269,38 @@ export default function IncomePage() {
     await load();
   }
 
+  // The tables follow the person filter the same way the charts do.
+  const mine = (entry: { personId: string }) => person === "COMBINED" || entry.personId === person;
+  const visiblePaychecks = paychecks.filter(mine);
+  const visibleEntries = entries.filter(mine);
+
+  // A bar per person each month; one person selected shows just their bar.
+  const incomeSeries = people
+    .filter((entry) =>
+      person === "COMBINED"
+        ? data?.monthlyIncomeByPerson.some((row) => entry.id in row)
+        : entry.id === person,
+    )
+    .map((entry) => ({ key: entry.id, name: entry.name, color: personColor(entry.color) }));
+
+  // Paychecks arrive newest first, so months keep that order.
+  const paycheckMonths = Array.from(
+    visiblePaychecks.reduce((months, entry) => {
+      const key = entry.date.slice(0, 7);
+      months.set(key, [...(months.get(key) ?? []), entry]);
+      return months;
+    }, new Map<string, Paycheck[]>()),
+  );
+
+  function toggleMonth(month: string) {
+    setExpandedMonths((current) => {
+      const next = new Set(current);
+      if (next.has(month)) next.delete(month);
+      else next.add(month);
+      return next;
+    });
+  }
+
   const currentYear = String(new Date().getUTCFullYear());
   const thisYearIncome =
     data?.annualIncome.find((item) => item.year === currentYear)?.total ?? 0;
@@ -275,6 +315,7 @@ export default function IncomePage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <PersonToggle people={activePeople} value={person} onChange={setPerson} />
           <Button
             variant="outline"
             onClick={openAddOther}
@@ -320,15 +361,16 @@ export default function IncomePage() {
         </Card>
       ) : null}
 
-      <div className="grid gap-4 md:grid-cols-3">
-        <StatCard label="Total Income" value={formatCurrency(data?.totalIncome ?? 0)} />
+      <div className="grid gap-4 md:grid-cols-2">
+        <StatCard
+          label="Total Income"
+          value={formatCurrency(data?.totalIncome ?? 0)}
+          hint="Net pay after taxes and deductions, plus other income"
+        />
         <StatCard
           label={`${currentYear} Income`}
           value={formatCurrency(thisYearIncome)}
-        />
-        <StatCard
-          label="Months Tracked"
-          value={String(data?.monthlyIncome.length ?? 0)}
+          hint="Net pay after taxes and deductions, plus other income"
         />
       </div>
 
@@ -338,12 +380,11 @@ export default function IncomePage() {
             <CardTitle>Monthly Income</CardTitle>
           </CardHeader>
           <CardContent>
-            <SimpleBarChart
+            <GroupedBarChart
               fractionDigits={0}
-              data={data?.monthlyIncome ?? []}
+              data={data?.monthlyIncomeByPerson ?? []}
               xKey="month"
-              yKey="total"
-              name="Income"
+              series={incomeSeries}
               xTickFormatter={formatMonthLabel}
             />
           </CardContent>
@@ -403,9 +444,8 @@ export default function IncomePage() {
         <CardHeader>
           <CardTitle>Paychecks</CardTitle>
           <p className="text-sm text-muted-foreground">
-            One row per pay date. Charts and cash flow combine paychecks by
-            calendar month. Net is what reached the bank; 401k and HSA are saved
-            rather than spent.
+            One row per month; expand a month to see its paychecks. Net is what
+            reached the bank; 401k and HSA are saved rather than spent.
           </p>
         </CardHeader>
         <CardContent>
@@ -426,79 +466,156 @@ export default function IncomePage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {paychecks.map((entry) => {
-                const values = toPaycheck(entry);
+              {paycheckMonths.map(([month, monthPaychecks]) => {
+                const expanded = expandedMonths.has(month);
+                const totals = monthPaychecks.reduce(
+                  (sum, entry) => {
+                    const values = toPaycheck(entry);
+                    return {
+                      grossIncome: sum.grossIncome + values.grossIncome,
+                      taxes: sum.taxes + values.taxes,
+                      retirement401k: sum.retirement401k + values.retirement401k,
+                      hsa: sum.hsa + values.hsa,
+                      medical: sum.medical + values.medical + values.dentalVision,
+                      net: sum.net + netIncome(values),
+                    };
+                  },
+                  { grossIncome: 0, taxes: 0, retirement401k: 0, hsa: 0, medical: 0, net: 0 },
+                );
+                const monthPeople = people.filter((entry) =>
+                  monthPaychecks.some((paycheck) => paycheck.personId === entry.id),
+                );
                 return (
-                  <TableRow key={entry.id}>
-                    <TableCell className="whitespace-nowrap">
-                      {formatDayMonthYear(entry.date)}
-                    </TableCell>
-                    <TableCell>
-                      <PersonBadge
-                        name={entry.person.name}
-                        color={people.find((person) => person.id === entry.personId)?.color}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      {entry.company ? (
-                        <AccountName name={entry.company.name} logo={entry.company.logo} />
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatCurrency(Number(entry.annualSalary))}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatCurrency(values.grossIncome)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatCurrency(values.taxes)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatCurrency(values.retirement401k)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatCurrency(values.hsa)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatCurrency(values.medical + values.dentalVision)}
-                    </TableCell>
-                    <TableCell className="text-right font-medium tabular-nums">
-                      {formatCurrency(netIncome(values))}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <span className="flex justify-end gap-1">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`Edit ${entry.date.slice(0, 10)} paycheck`}
-                          onClick={() => openEditPaycheck(entry)}
+                  <Fragment key={month}>
+                    <TableRow className="cursor-pointer" onClick={() => toggleMonth(month)}>
+                      <TableCell className="whitespace-nowrap font-medium">
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-label={`${expanded ? "Hide" : "Show"} ${formatMonthLabel(month)} paychecks`}
+                          className="-ml-1 inline-flex items-center gap-1 rounded-md px-1 hover:bg-muted"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            toggleMonth(month);
+                          }}
                         >
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`Duplicate ${entry.date.slice(0, 10)} paycheck`}
-                          onClick={() => duplicatePaycheck(entry)}
-                        >
-                          <Copy className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`Delete ${entry.date.slice(0, 10)} paycheck`}
-                          onClick={() => deletePaycheck(entry)}
-                        >
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </span>
-                    </TableCell>
-                  </TableRow>
+                          <ChevronRight
+                            className={cn(
+                              "h-4 w-4 text-muted-foreground transition-transform",
+                              expanded && "rotate-90",
+                            )}
+                          />
+                          {formatMonthLabel(month)}
+                        </button>
+                      </TableCell>
+                      <TableCell>
+                        <span className="flex flex-wrap gap-1">
+                          {monthPeople.map((entry) => (
+                            <PersonBadge key={entry.id} name={entry.name} color={entry.color} />
+                          ))}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {monthPaychecks.length} {monthPaychecks.length === 1 ? "paycheck" : "paychecks"}
+                      </TableCell>
+                      <TableCell />
+                      <TableCell className="text-right tabular-nums">
+                        {formatCurrency(totals.grossIncome)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatCurrency(totals.taxes)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatCurrency(totals.retirement401k)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatCurrency(totals.hsa)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatCurrency(totals.medical)}
+                      </TableCell>
+                      <TableCell className="text-right font-medium tabular-nums">
+                        {formatCurrency(totals.net)}
+                      </TableCell>
+                      <TableCell />
+                    </TableRow>
+                    {expanded &&
+                      monthPaychecks.map((entry) => {
+                        const values = toPaycheck(entry);
+                        return (
+                          <TableRow key={entry.id} className="bg-muted/30">
+                            <TableCell className="whitespace-nowrap pl-10 text-muted-foreground">
+                              {formatDayMonthYear(entry.date)}
+                            </TableCell>
+                            <TableCell>
+                              <PersonBadge
+                                name={entry.person.name}
+                                color={people.find((person) => person.id === entry.personId)?.color}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              {entry.company ? (
+                                <AccountName name={entry.company.name} logo={entry.company.logo} />
+                              ) : (
+                                "—"
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              {formatCurrency(Number(entry.annualSalary))}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              {formatCurrency(values.grossIncome)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              {formatCurrency(values.taxes)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              {formatCurrency(values.retirement401k)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              {formatCurrency(values.hsa)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              {formatCurrency(values.medical + values.dentalVision)}
+                            </TableCell>
+                            <TableCell className="text-right font-medium tabular-nums">
+                              {formatCurrency(netIncome(values))}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <span className="flex justify-end gap-1">
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={`Edit ${entry.date.slice(0, 10)} paycheck`}
+                                  onClick={() => openEditPaycheck(entry)}
+                                >
+                                  <Pencil className="h-4 w-4" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={`Duplicate ${entry.date.slice(0, 10)} paycheck`}
+                                  onClick={() => duplicatePaycheck(entry)}
+                                >
+                                  <Copy className="h-4 w-4" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={`Delete ${entry.date.slice(0, 10)} paycheck`}
+                                  onClick={() => deletePaycheck(entry)}
+                                >
+                                  <Trash2 className="h-4 w-4 text-destructive" />
+                                </Button>
+                              </span>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                  </Fragment>
                 );
               })}
-              {paychecks.length === 0 ? (
+              {visiblePaychecks.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={11} className="text-muted-foreground">
                     No paychecks recorded yet. Add one to unlock the Cash Flow page.
@@ -531,7 +648,7 @@ export default function IncomePage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {entries.map((entry) => (
+              {visibleEntries.map((entry) => (
                 <TableRow key={entry.id}>
                   <TableCell className="whitespace-nowrap">
                     {entry.date.slice(0, 10)}
@@ -569,7 +686,7 @@ export default function IncomePage() {
                   </TableCell>
                 </TableRow>
               ))}
-              {entries.length === 0 ? (
+              {visibleEntries.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-muted-foreground">
                     No income recorded yet.

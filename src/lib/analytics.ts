@@ -392,6 +392,13 @@ export async function getIncomeDashboard(filters: DashboardFilters = {}) {
 
   const monthlyMap = new Map<string, number>();
   const personMap = new Map<string, number>();
+  /// Month, then person id, so the chart can show a bar per person.
+  const personMonthMap = new Map<string, Map<string, number>>();
+  const addPersonMonth = (key: string, personId: string, amount: number) => {
+    const byPerson = personMonthMap.get(key) ?? new Map<string, number>();
+    byPerson.set(personId, (byPerson.get(personId) ?? 0) + amount);
+    personMonthMap.set(key, byPerson);
+  };
 
   // Paycheck net plus ad-hoc income: what actually arrived, from both sources.
   for (const entry of paychecks) {
@@ -406,6 +413,7 @@ export async function getIncomeDashboard(filters: DashboardFilters = {}) {
     const key = monthKey(entry.date);
     monthlyMap.set(key, (monthlyMap.get(key) ?? 0) + net);
     personMap.set(entry.person.name, (personMap.get(entry.person.name) ?? 0) + net);
+    addPersonMonth(key, entry.personId, net);
   }
 
   for (const entry of income) {
@@ -413,6 +421,7 @@ export async function getIncomeDashboard(filters: DashboardFilters = {}) {
     const key = monthKey(entry.date);
     monthlyMap.set(key, (monthlyMap.get(key) ?? 0) + amount);
     personMap.set(entry.person.name, (personMap.get(entry.person.name) ?? 0) + amount);
+    addPersonMonth(key, entry.personId, amount);
   }
 
   const monthlyIncome = Array.from(monthlyMap.entries())
@@ -442,6 +451,10 @@ export async function getIncomeDashboard(filters: DashboardFilters = {}) {
   return {
     totalIncome,
     monthlyIncome,
+    monthlyIncomeByPerson: monthlyIncome.map(({ month }) => ({
+      month,
+      ...Object.fromEntries(personMonthMap.get(month) ?? []),
+    })),
     annualIncome: Array.from(annualMap.entries())
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([year, total]) => ({ year, total })),
